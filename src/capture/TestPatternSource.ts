@@ -1,13 +1,13 @@
 /**
  * Deterministic animated test pattern rendered onto an offscreen canvas.
- * Useful when no webcam is attached and for repeatable codec/compression testing
- * (static background + localized moving shapes + full tonal/CMYK color bars).
+ * Adapts cleanly to both landscape (1280×720) and portrait (720×1280) viewports
+ * for repeatable codec/compression testing across desktop and mobile devices.
  */
 export class TestPatternSource {
   readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
 
-  constructor(width = 960, height = 540) {
+  constructor(width = 1280, height = 720) {
     this.canvas = document.createElement('canvas');
     this.canvas.width = width;
     this.canvas.height = height;
@@ -16,9 +16,20 @@ export class TestPatternSource {
     this.ctx = ctx;
   }
 
+  resize(width: number, height: number): void {
+    const w = Math.max(64, Math.round(width));
+    const h = Math.max(64, Math.round(height));
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+  }
+
   renderFrame(timeSec: number): HTMLCanvasElement {
     const { width: w, height: h } = this.canvas;
     const ctx = this.ctx;
+    const minDim = Math.min(w, h);
+    const pad = Math.round(minDim * 0.04);
 
     // Static tonal studio backdrop (great test of P-frame background compression!)
     const bg = ctx.createLinearGradient(0, 0, w, h);
@@ -28,28 +39,31 @@ export class TestPatternSource {
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
 
-    // Static CMYK / RGB calibration patches at top-left
+    // Static CMYK / RGB calibration patches along top (fits both landscape and portrait)
     const swatches = ['#00aeef', '#ec008c', '#fff200', '#231f20', '#ef4136', '#00a651', '#2e3192'];
-    const swW = Math.round(w * 0.065);
-    const swH = Math.round(h * 0.11);
+    const gap = Math.max(4, Math.round(w * 0.006));
+    const maxSwatchAreaW = w >= h ? w * 0.54 : w - pad * 2;
+    const swW = Math.floor((maxSwatchAreaW - gap * (swatches.length - 1)) / swatches.length);
+    const swH = Math.round(minDim * 0.11);
     for (let i = 0; i < swatches.length; i++) {
       ctx.fillStyle = swatches[i];
-      ctx.fillRect(28 + i * (swW + 6), 24, swW, swH);
+      ctx.fillRect(pad + i * (swW + gap), pad, swW, swH);
     }
 
     // Static grayscale ramp bar along bottom
-    const rampY = h - 54;
-    const rampW = w - 56;
-    const rampGrad = ctx.createLinearGradient(28, 0, 28 + rampW, 0);
+    const rampH = Math.max(20, Math.round(minDim * 0.045));
+    const rampY = h - pad - rampH;
+    const rampW = w - pad * 2;
+    const rampGrad = ctx.createLinearGradient(pad, 0, pad + rampW, 0);
     rampGrad.addColorStop(0, '#000000');
     rampGrad.addColorStop(1, '#ffffff');
     ctx.fillStyle = rampGrad;
-    ctx.fillRect(28, rampY, rampW, 30);
+    ctx.fillRect(pad, rampY, rampW, rampH);
 
     // Smoothly moving shaded sphere (simulates localized foreground subject motion)
-    const cx = w * 0.5 + Math.cos(timeSec * 1.1) * (w * 0.24);
+    const cx = w * 0.5 + Math.cos(timeSec * 1.1) * (w * 0.22);
     const cy = h * 0.52 + Math.sin(timeSec * 1.6) * (h * 0.16);
-    const radius = Math.min(w, h) * 0.18;
+    const radius = minDim * 0.2;
 
     const sphereGrad = ctx.createRadialGradient(
       cx - radius * 0.35,
