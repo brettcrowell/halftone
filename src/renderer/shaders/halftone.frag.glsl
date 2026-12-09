@@ -15,6 +15,8 @@ uniform int uPaperStyle;     // 0=White, 1=Newsprint, 2=Dark/Inverted
 uniform int uViewMode;       // 0=Halftone, 1=Split Compare, 2=Diff Heatmap
 uniform int uHasSourceTex;   // 1 if live video source texture is available for split compare
 uniform int uMirror;         // 1 if source video is mirrored
+uniform int uFillMode;       // 0 = contain (fit), 1 = cover (edge-to-edge full screen)
+uniform vec4 uSourceUvRect;  // (offsetX, offsetY, scaleX, scaleY) center-crop rect on uTexSource
 
 uniform vec4 uAnglesCos;     // Precomputed cos(C, M, Y, K) on CPU
 uniform vec4 uAnglesSin;     // Precomputed sin(C, M, Y, K) on CPU
@@ -184,15 +186,25 @@ void rotatedCellSample(
 }
 
 void main() {
-  // Fit grid aspect ratio cleanly inside the full native canvas (1:1 square halftone cells)
+  // Maintain 1:1 square halftone cells using either contain (fit) or cover (full-screen fill)
   float canvasAspect = uCanvasSize.x / uCanvasSize.y;
   float gridAspect = uGridSize.x / uGridSize.y;
 
   vec2 imgSize;
-  if (canvasAspect > gridAspect) {
-    imgSize = vec2(uCanvasSize.y * gridAspect, uCanvasSize.y);
+  if (uFillMode != 0) {
+    // Cover: fill entire canvas edge-to-edge (no black bars on portrait mobile screens)
+    if (canvasAspect > gridAspect) {
+      imgSize = vec2(uCanvasSize.x, uCanvasSize.x / gridAspect);
+    } else {
+      imgSize = vec2(uCanvasSize.y * gridAspect, uCanvasSize.y);
+    }
   } else {
-    imgSize = vec2(uCanvasSize.x, uCanvasSize.x / gridAspect);
+    // Contain: fit full frame cleanly inside canvas
+    if (canvasAspect > gridAspect) {
+      imgSize = vec2(uCanvasSize.y * gridAspect, uCanvasSize.y);
+    } else {
+      imgSize = vec2(uCanvasSize.x, uCanvasSize.x / gridAspect);
+    }
   }
   vec2 imgOrigin = 0.5 * (uCanvasSize - imgSize);
 
@@ -211,7 +223,9 @@ void main() {
 
   // Split Compare mode: left side shows source video (or decoded continuous tone)
   if (uViewMode == 1) {
-    float splitPx = uSplitPos * imgSize.x;
+    float splitPx = uFillMode != 0
+      ? (uSplitPos * uCanvasSize.x - imgOrigin.x)
+      : (uSplitPos * imgSize.x);
     if (abs(posPx.x - splitPx) < 1.5) {
       fragColor = vec4(0.95, 0.35, 0.25, 1.0);
       return;
@@ -219,7 +233,7 @@ void main() {
     if (posPx.x < splitPx) {
       vec3 srcRgb;
       if (uHasSourceTex != 0) {
-        vec2 sUv = vec2(uMirror != 0 ? (1.0 - imgUv.x) : imgUv.x, imgUv.y);
+        vec2 sUv = uSourceUvRect.xy + vec2(uMirror != 0 ? (1.0 - imgUv.x) : imgUv.x, imgUv.y) * uSourceUvRect.zw;
         srcRgb = texture(uTexSource, sUv).rgb;
       } else {
         srcRgb = sampleDecodedRgb(imgUv);

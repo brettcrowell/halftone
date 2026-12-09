@@ -28,6 +28,35 @@ export interface RenderResult {
   skipped: boolean;
 }
 
+/**
+ * Compute centered cover-crop UV rect `(offsetX, offsetY, scaleX, scaleY)` so a
+ * source frame (`srcW × srcH`) maps cleanly onto a target grid (`dstW × dstH`)
+ * without stretching or letterboxing.
+ */
+export function computeCoverUvRect(
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+): [number, number, number, number] {
+  if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
+    return [0, 0, 1, 1];
+  }
+  const srcAspect = srcW / srcH;
+  const dstAspect = dstW / dstH;
+  if (Math.abs(srcAspect - dstAspect) < 1e-4) {
+    return [0, 0, 1, 1];
+  }
+  if (srcAspect > dstAspect) {
+    // Source is wider than target: crop left/right symmetrically
+    const scaleX = dstAspect / srcAspect;
+    return [0.5 * (1 - scaleX), 0, scaleX, 1];
+  }
+  // Source is taller than target: crop top/bottom symmetrically
+  const scaleY = srcAspect / dstAspect;
+  return [0, 0.5 * (1 - scaleY), 1, scaleY];
+}
+
 function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
   const shader = gl.createShader(type);
   if (!shader) throw new Error('Failed to create WebGL shader');
@@ -91,13 +120,13 @@ function computePackedFboSize(
 
 /**
  * Unified WebGL2 engine handling:
- * 1. Pass 1 (Capture): GPU mipmapped area-averaged downsampling into a packed RGBA8
- *    FBO (4x smaller in Mono, 2.67x smaller in YCbCr 4:2:0 with GPU chroma averaging)
+ * 1. Pass 1 (Capture): GPU mipmapped area-averaged downsampling (with center-crop
+ *    UV mapping for edge-to-edge portrait capture) into a packed RGBA8 FBO
  *    + double-buffered PIXEL_PACK_BUFFER (PBO) + fenceSync non-blocking readback
  *    (with automatic sync fallback for mobile drivers that throttle fence resolution).
  * 2. Pass 2 (Render): Single-draw-call fullscreen halftone screening at maximum native
- *    display resolution (viewport × devicePixelRatio), with precomputed shader trig/gamma
- *    and zero-cost idle-frame skip when nothing changed.
+ *    display resolution (viewport × devicePixelRatio), filling vertical viewports
+ *    edge-to-edge without black bars and skipping static frames at zero GPU cost.
  */
 export class WebGLHalftoneEngine {
   readonly canvas: HTMLCanvasElement;
@@ -130,6 +159,7 @@ export class WebGLHalftoneEngine {
     gridSize: WebGLUniformLocation | null;
     mirror: WebGLUniformLocation | null;
     packMode: WebGLUniformLocation | null;
+    sourceUvRect: WebGLUniformLocation | null;
   };
 
   private readonly uHalftone: {
@@ -146,6 +176,8 @@ export class WebGLHalftoneEngine {
     viewMode: WebGLUniformLocation | null;
     hasSourceTex: WebGLUniformLocation | null;
     mirror: WebGLUniformLocation | null;
+    fillMode: WebGLUniformLocation | null;
+    sourceUvRect: WebGLUniformLocation | null;
     anglesCos: WebGLUniformLocation | null;
     anglesSin: WebGLUniformLocation | null;
     dotGainGamma: WebGLUniformLocation | null;
@@ -159,6 +191,7 @@ export class WebGLHalftoneEngine {
   private fboColorMode: ColorMode | null = null;
   private fboW = 0;
   private fboH = 0;
+  private lastSourceUvRect: [number, number, number, number] = [0, 0, 1, 1];
   private readbackRgba = new Uint8Array(0);
   private planeY = new Uint8Array(0);
   private planeCb = new Uint8Array(0);
@@ -227,6 +260,7 @@ export class WebGLHalftoneEngine {
       gridSize: gl.getUniformLocation(this.sampleProg, 'uGridSize'),
       mirror: gl.getUniformLocation(this.sampleProg, 'uMirror'),
       packMode: gl.getUniformLocation(this.sampleProg, 'uPackMode'),
+      sourceUvRect: gl.getUniformLocation(this.sampleProg, 'uSourceUvRect'),
     };
 
     this.uHalftone = {
@@ -243,6 +277,8 @@ export class WebGLHalftoneEngine {
       viewMode: gl.getUniformLocation(this.halftoneProg, 'uViewMode'),
       hasSourceTex: gl.getUniformLocation(this.halftoneProg, 'uHasSourceTex'),
       mirror: gl.getUniformLocation(this.halftoneProg, 'uMirror'),
+      fillMode: gl.getUniformLocation(this.halftoneProg, 'uFillMode'),
+      sourceUvRect: gl.getUniformLocation(this.halftoneProg, 'uSourceUvRect'),
       anglesCos: gl.getUniformLocation(this.halftoneProg, 'uAnglesCos'),
       anglesSin: gl.getUniformLocation(this.halftoneProg, 'uAnglesSin'),
       dotGainGamma: gl.getUniformLocation(this.halftoneProg, 'uDotGainGamma'),
@@ -349,6 +385,11 @@ export class WebGLHalftoneEngine {
     mirror: boolean,
   ): void {
     const gl = this.gl;
+    const srcW = source instanceof HTMLVideoElement ? source.videoWidth : source.width;
+    const srcH = source instanceof HTMLVideoElement ? source.videoHeight : source.height;
+    const uvRect = computeCoverUvRect(srcW, srcH, cols, rows);
+    this.lastSourceUvRect = uvRect;
+
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texSource);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
@@ -361,6 +402,7 @@ export class WebGLHalftoneEngine {
     gl.uniform2f(this.uSample.gridSize, cols, rows);
     gl.uniform1i(this.uSample.mirror, mirror ? 1 : 0);
     gl.uniform1i(this.uSample.packMode, packMode);
+    gl.uniform4f(this.uSample.sourceUvRect, uvRect[0], uvRect[1], uvRect[2], uvRect[3]);
 
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -580,7 +622,8 @@ export class WebGLHalftoneEngine {
 
   /**
    * Upload decoded HTV2 planes and render the full-resolution halftone output
-   * in a single WebGL2 draw call. Skips texture uploads & redraw completely
+   * in a single WebGL2 draw call. Uses edge-to-edge cover framing when the display
+   * is held in vertical orientation, and skips texture uploads & redraw completely
    * when nothing changed (idle-frame zero-work path).
    */
   renderDecoded(
@@ -594,9 +637,13 @@ export class WebGLHalftoneEngine {
     const { width: canvasW, height: canvasH, resized } = this.syncCanvasSize();
     const { cols, rows, colorMode } = frame.header;
     const hasSrc = allowLiveSourceSplit && this.hasSourceUploaded ? 1 : 0;
+    // In vertical orientation, fill the entire screen edge-to-edge (cover mode)
+    const fillMode = canvasH > canvasW ? 1 : 0;
+    const uvRect = this.lastSourceUvRect;
 
     const renderKey =
-      `${canvasW}x${canvasH}|${cols}x${rows}|${colorMode}|` +
+      `${canvasW}x${canvasH}|${cols}x${rows}|${colorMode}|${fillMode}|` +
+      `${uvRect[0].toFixed(4)},${uvRect[1].toFixed(4)},${uvRect[2].toFixed(4)},${uvRect[3].toFixed(4)}|` +
       `${config.maskType}|${config.paperStyle}|${config.viewMode}|${config.anglePreset}|` +
       `${config.angleOffsetDeg}|${config.dotGain}|${config.gcr}|${config.splitPos}|` +
       `${config.mirror ? 1 : 0}|${hasSrc}`;
@@ -704,6 +751,8 @@ export class WebGLHalftoneEngine {
     gl.uniform1i(this.uHalftone.viewMode, config.viewMode);
     gl.uniform1i(this.uHalftone.hasSourceTex, hasSrc);
     gl.uniform1i(this.uHalftone.mirror, config.mirror ? 1 : 0);
+    gl.uniform1i(this.uHalftone.fillMode, fillMode);
+    gl.uniform4f(this.uHalftone.sourceUvRect, uvRect[0], uvRect[1], uvRect[2], uvRect[3]);
     gl.uniform4f(
       this.uHalftone.anglesCos,
       Math.cos(aC),

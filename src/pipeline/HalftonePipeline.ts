@@ -71,18 +71,18 @@ export const DEFAULT_RENDER_CONFIG: RenderConfig = {
 };
 
 /**
- * Compute halftone grid dimensions matching the source's true aspect ratio
+ * Compute halftone grid dimensions matching the target aspect ratio
  * for a given long-edge density, keeping `cols` aligned to a multiple of 4
  * so packed GPU FBO readback stays on its zero-copy fast path.
  */
 export function computeGridForAspect(
   longEdge: number,
-  srcW: number,
-  srcH: number,
+  targetW: number,
+  targetH: number,
 ): { cols: number; rows: number } {
   const clampedLong = Math.max(64, Math.min(1280, Math.round(longEdge / 4) * 4));
-  const safeW = Math.max(1, srcW);
-  const safeH = Math.max(1, srcH);
+  const safeW = Math.max(1, targetW);
+  const safeH = Math.max(1, targetH);
   const aspect = safeW / safeH;
 
   if (aspect >= 1) {
@@ -169,26 +169,50 @@ export class HalftonePipeline {
 
     this.resizeObserver = new ResizeObserver(() => {
       this.syncPatternOrientation();
+      if (this.sourceMode !== 'replay') {
+        this.syncGridToTargetAspect(this.lastSourceW, this.lastSourceH);
+      }
       this.rerenderLastFrame(true);
     });
     this.resizeObserver.observe(canvas);
   }
 
+  private getViewportSize(): { width: number; height: number } {
+    const w = this.engine.canvas.clientWidth;
+    const h = this.engine.canvas.clientHeight;
+    if (w > 0 && h > 0) return { width: w, height: h };
+    if (typeof window !== 'undefined') {
+      return { width: window.innerWidth, height: window.innerHeight };
+    }
+    return { width: 1280, height: 720 };
+  }
+
+  private getTargetGridDimensions(srcW: number, srcH: number): { cols: number; rows: number } {
+    const vp = this.getViewportSize();
+    // In vertical orientation, size the halftone grid to the full viewport aspect ratio
+    // so the sampler center-crops cleanly and the video fills the entire screen edge-to-edge.
+    if (vp.height > vp.width) {
+      return computeGridForAspect(this.gridLongEdge, vp.width, vp.height);
+    }
+    return computeGridForAspect(this.gridLongEdge, srcW, srcH);
+  }
+
   private syncPatternOrientation(): void {
     if (this.sourceMode !== 'pattern') return;
-    const isPortrait = this.engine.canvas.clientHeight > this.engine.canvas.clientWidth;
-    if (isPortrait) {
-      this.pattern.resize(720, 1280);
+    const vp = this.getViewportSize();
+    if (vp.height > vp.width) {
+      const patW = Math.max(360, Math.round((1280 * vp.width) / vp.height));
+      this.pattern.resize(patW, 1280);
     } else {
       this.pattern.resize(1280, 720);
     }
   }
 
-  private syncGridToSourceAspect(srcW: number, srcH: number): void {
+  private syncGridToTargetAspect(srcW: number, srcH: number): void {
     if (srcW <= 0 || srcH <= 0) return;
     this.lastSourceW = srcW;
     this.lastSourceH = srcH;
-    const desired = computeGridForAspect(this.gridLongEdge, srcW, srcH);
+    const desired = this.getTargetGridDimensions(srcW, srcH);
     if (desired.cols !== this.encoderConfig.cols || desired.rows !== this.encoderConfig.rows) {
       this.updateEncoderConfig(desired);
       this.callbacks.onGridDimensionsChange?.(desired.cols, desired.rows);
@@ -484,7 +508,7 @@ export class HalftonePipeline {
     this.engine.invalidateRenderCache();
     this.configGeneration++;
     this.metrics.reset();
-    this.syncGridToSourceAspect(status.width, status.height);
+    this.syncGridToTargetAspect(status.width, status.height);
     this.postWorker({ type: 'forceKeyframe' });
     this.webcam.startLoop((nowMs) => this.processLiveFrame(nowMs, this.webcam.video));
     return true;
@@ -522,7 +546,7 @@ export class HalftonePipeline {
         this.callbacks.onSourceNotice('No clip recorded or loaded yet.');
         this.sourceMode = 'pattern';
         this.syncPatternOrientation();
-        this.syncGridToSourceAspect(this.pattern.canvas.width, this.pattern.canvas.height);
+        this.syncGridToTargetAspect(this.pattern.canvas.width, this.pattern.canvas.height);
         this.postWorker({ type: 'forceKeyframe' });
         this.startPatternLoop();
         return 'pattern';
@@ -538,7 +562,7 @@ export class HalftonePipeline {
 
     this.sourceMode = 'pattern';
     this.syncPatternOrientation();
-    this.syncGridToSourceAspect(this.pattern.canvas.width, this.pattern.canvas.height);
+    this.syncGridToTargetAspect(this.pattern.canvas.width, this.pattern.canvas.height);
     this.postWorker({ type: 'forceKeyframe' });
     this.startPatternLoop();
     return 'pattern';
@@ -624,8 +648,8 @@ export class HalftonePipeline {
     }
     this.lastProcessedMs = nowMs;
 
-    // Dynamically follow source orientation / aspect ratio (portrait iPhone ↔ landscape rotation)
-    this.syncGridToSourceAspect(srcW, srcH);
+    // Dynamically follow portrait full-screen viewport or landscape source aspect ratio
+    this.syncGridToTargetAspect(srcW, srcH);
 
     const cfg = this.encoderConfig;
     const mirror = this.sourceMode === 'webcam' && this.renderConfig.mirror;
@@ -700,10 +724,10 @@ export class HalftonePipeline {
     });
   }
 
-  /** Set desired long-edge halftone grid density; adapts cols×rows to live source orientation. */
+  /** Set desired long-edge halftone grid density; adapts cols×rows to portrait screen or landscape source. */
   setGridLongEdge(longEdge: number): { cols: number; rows: number } {
     this.gridLongEdge = Math.max(64, Math.min(1280, Math.round(longEdge / 4) * 4));
-    const desired = computeGridForAspect(this.gridLongEdge, this.lastSourceW, this.lastSourceH);
+    const desired = this.getTargetGridDimensions(this.lastSourceW, this.lastSourceH);
     this.updateEncoderConfig(desired);
     this.callbacks.onGridDimensionsChange?.(desired.cols, desired.rows);
     return desired;

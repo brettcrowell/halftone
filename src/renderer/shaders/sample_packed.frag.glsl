@@ -2,9 +2,10 @@
 precision highp float;
 
 uniform sampler2D uSource;
-uniform vec2 uGridSize;     // (cols, rows)
-uniform int uMirror;        // 1 if horizontal flip
-uniform int uPackMode;      // 0 = Mono (4xY/texel), 1 = YCbCr420 atlas, 2 = YCbCr444
+uniform vec2 uGridSize;      // (cols, rows)
+uniform int uMirror;         // 1 if horizontal flip
+uniform int uPackMode;       // 0 = Mono (4xY/texel), 1 = YCbCr420 atlas, 2 = YCbCr444
+uniform vec4 uSourceUvRect;  // (offsetX, offsetY, scaleX, scaleY) center-crop rect into uSource
 
 out vec4 fragColor;
 
@@ -16,9 +17,10 @@ vec3 sampleCellRgb(int cx, int cy, int maxX, int maxY) {
   float fx = float(min(cx, maxX));
   float fy = float(min(cy, maxY));
   float uRaw = (fx + 0.5) / uGridSize.x;
-  float u = uMirror != 0 ? (1.0 - uRaw) : uRaw;
-  float v = (fy + 0.5) / uGridSize.y;
-  vec2 d = 0.25 / uGridSize;
+  float uMir = uMirror != 0 ? (1.0 - uRaw) : uRaw;
+  float u = uSourceUvRect.x + uMir * uSourceUvRect.z;
+  float v = uSourceUvRect.y + ((fy + 0.5) / uGridSize.y) * uSourceUvRect.w;
+  vec2 d = (0.25 / uGridSize) * uSourceUvRect.zw;
   vec3 c0 = texture(uSource, vec2(u - d.x, v - d.y)).rgb;
   vec3 c1 = texture(uSource, vec2(u + d.x, v - d.y)).rgb;
   vec3 c2 = texture(uSource, vec2(u - d.x, v + d.y)).rgb;
@@ -38,14 +40,16 @@ vec2 sampleChroma420(int ccx, int ccy, int maxX, int maxY) {
   int y0 = min(ccy * 2, maxY);
   int y1 = min(y0 + 1, maxY);
 
-  float u0 = (float(x0) + 0.5) / uGridSize.x;
-  float u1 = (float(x1) + 0.5) / uGridSize.x;
+  float u0Raw = (float(x0) + 0.5) / uGridSize.x;
+  float u1Raw = (float(x1) + 0.5) / uGridSize.x;
   if (uMirror != 0) {
-    u0 = 1.0 - u0;
-    u1 = 1.0 - u1;
+    u0Raw = 1.0 - u0Raw;
+    u1Raw = 1.0 - u1Raw;
   }
-  float v0 = (float(y0) + 0.5) / uGridSize.y;
-  float v1 = (float(y1) + 0.5) / uGridSize.y;
+  float u0 = uSourceUvRect.x + u0Raw * uSourceUvRect.z;
+  float u1 = uSourceUvRect.x + u1Raw * uSourceUvRect.z;
+  float v0 = uSourceUvRect.y + ((float(y0) + 0.5) / uGridSize.y) * uSourceUvRect.w;
+  float v1 = uSourceUvRect.y + ((float(y1) + 0.5) / uGridSize.y) * uSourceUvRect.w;
 
   vec3 rgb = 0.25 * (
     texture(uSource, vec2(u0, v0)).rgb +
