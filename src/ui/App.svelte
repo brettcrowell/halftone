@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import type { CameraFacing } from '../capture/WebcamSource';
   import type { EncoderConfig } from '../codec/types';
   import {
     DEFAULT_ENCODER_CONFIG,
+    DEFAULT_GRID_LONG_EDGE,
     DEFAULT_RENDER_CONFIG,
     HalftonePipeline,
     type ClipStatus,
@@ -19,9 +21,11 @@
   let pipeline: HalftonePipeline | null = null;
 
   let sourceMode = $state<SourceMode>('webcam');
+  let cameraFacing = $state<CameraFacing>('user');
+  let gridLongEdge = $state(DEFAULT_GRID_LONG_EDGE);
   let paused = $state(false);
   let targetFps = $state(DEFAULT_TARGET_FPS);
-  let drawerOpen = $state(true);
+  let drawerOpen = $state(typeof window !== 'undefined' ? window.innerWidth >= 768 : true);
   let showHud = $state(true);
   let notice = $state<string | null>(null);
   let fatalError = $state<string | null>(null);
@@ -73,6 +77,16 @@
           onSourceNotice: (msg) => {
             notice = msg;
           },
+          onGridDimensionsChange: (cols, rows) => {
+            encoderConfig = { ...encoderConfig, cols, rows };
+            gridLongEdge = Math.max(cols, rows);
+          },
+          onRenderConfigSync: (partial) => {
+            renderConfig = { ...renderConfig, ...partial };
+          },
+          onCameraFacingChange: (facing) => {
+            cameraFacing = facing;
+          },
         },
         encoderConfig,
         renderConfig,
@@ -96,6 +110,11 @@
     sourceMode = actual;
   }
 
+  async function handleFlipCamera(): Promise<void> {
+    if (!pipeline) return;
+    cameraFacing = await pipeline.flipCamera();
+  }
+
   function handleTogglePause(): void {
     paused = !paused;
     pipeline?.setPaused(paused);
@@ -110,8 +129,18 @@
     pipeline?.setTargetFps(fps);
   }
 
+  function handleGridLongEdge(longEdge: number): void {
+    gridLongEdge = longEdge;
+    if (!pipeline) return;
+    const { cols, rows } = pipeline.setGridLongEdge(longEdge);
+    encoderConfig = { ...encoderConfig, cols, rows };
+  }
+
   function handleUpdateEncoder(partial: Partial<EncoderConfig>): void {
     encoderConfig = { ...encoderConfig, ...partial };
+    if (partial.cols !== undefined || partial.rows !== undefined) {
+      gridLongEdge = Math.max(encoderConfig.cols, encoderConfig.rows);
+    }
     pipeline?.updateEncoderConfig(partial);
   }
 
@@ -121,8 +150,20 @@
   }
 
   function handleResetControls(): void {
-    const nextEnc: EncoderConfig = { ...DEFAULT_ENCODER_CONFIG };
-    const nextRen: RenderConfig = { ...DEFAULT_RENDER_CONFIG };
+    gridLongEdge = DEFAULT_GRID_LONG_EDGE;
+    const adapted = pipeline?.setGridLongEdge(DEFAULT_GRID_LONG_EDGE) ?? {
+      cols: DEFAULT_ENCODER_CONFIG.cols,
+      rows: DEFAULT_ENCODER_CONFIG.rows,
+    };
+    const nextEnc: EncoderConfig = {
+      ...DEFAULT_ENCODER_CONFIG,
+      cols: adapted.cols,
+      rows: adapted.rows,
+    };
+    const nextRen: RenderConfig = {
+      ...DEFAULT_RENDER_CONFIG,
+      mirror: sourceMode === 'webcam' ? cameraFacing === 'user' : DEFAULT_RENDER_CONFIG.mirror,
+    };
     encoderConfig = nextEnc;
     renderConfig = nextRen;
     targetFps = DEFAULT_TARGET_FPS;
@@ -194,6 +235,7 @@
     onpointerdown={(e) => {
       if (renderConfig.viewMode === ViewMode.SplitCompare) {
         draggingSplit = true;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
         updateSplitFromPointer(e);
       }
     }}
@@ -201,6 +243,9 @@
       if (draggingSplit) updateSplitFromPointer(e);
     }}
     onpointerup={() => {
+      draggingSplit = false;
+    }}
+    onpointercancel={() => {
       draggingSplit = false;
     }}
   ></canvas>
@@ -221,11 +266,24 @@
   {/if}
 
   <div class="top-right-toggles">
-    <button class="pill-btn" onclick={() => (showHud = !showHud)}>
-      {showHud ? 'Hide HUD' : 'HUD'}
+    {#if sourceMode === 'webcam'}
+      <button
+        class="pill-btn"
+        onclick={handleFlipCamera}
+        title={`Switch camera (currently ${cameraFacing === 'user' ? 'front' : 'rear'})`}
+      >
+        Flip
+      </button>
+    {/if}
+    <button class="pill-btn" class:active={showHud} onclick={() => (showHud = !showHud)}>
+      {#if showHud}<span class="hide-sm">Hide </span>HUD{:else}HUD{/if}
     </button>
-    <button class="pill-btn" onclick={() => (drawerOpen = !drawerOpen)}>
-      {drawerOpen ? 'Hide Controls' : 'Controls'}
+    <button
+      class="pill-btn"
+      class:active={drawerOpen}
+      onclick={() => (drawerOpen = !drawerOpen)}
+    >
+      {#if drawerOpen}<span class="hide-sm">Hide </span>Controls{:else}Controls{/if}
     </button>
   </div>
 
@@ -233,26 +291,39 @@
     <aside class="drawer" aria-label="Halftone Controls">
       <header class="drawer-head">
         <span class="brand">HALFTONE <span class="ver">v2 / HTV2</span></span>
-        <button
-          class="reset-btn"
-          onclick={handleResetControls}
-          title="Reset encoding, halftone mask, and FPS controls to defaults"
-        >
-          Reset
-        </button>
+        <div class="head-actions">
+          <button
+            class="reset-btn"
+            onclick={handleResetControls}
+            title="Reset encoding, halftone mask, and FPS controls to defaults"
+          >
+            Reset
+          </button>
+          <button
+            class="close-sheet-btn"
+            onclick={() => (drawerOpen = false)}
+            aria-label="Close controls"
+          >
+            ×
+          </button>
+        </div>
       </header>
       <div class="drawer-scroll">
         <ControlsPanel
           {sourceMode}
+          {cameraFacing}
+          {gridLongEdge}
           {paused}
           {targetFps}
           {encoderConfig}
           {renderConfig}
           {clipStatus}
           onSourceMode={handleSourceMode}
+          onFlipCamera={handleFlipCamera}
           onTogglePause={handleTogglePause}
           onForceKeyframe={handleForceKeyframe}
           onTargetFps={handleTargetFps}
+          onGridLongEdge={handleGridLongEdge}
           onUpdateEncoder={handleUpdateEncoder}
           onUpdateRender={handleUpdateRender}
           onToggleRecord={handleToggleRecord}
@@ -270,6 +341,7 @@
     position: relative;
     width: 100vw;
     height: 100vh;
+    height: 100dvh;
     overflow: hidden;
     background: var(--bg);
   }
@@ -282,12 +354,15 @@
 
   .stage.split-cursor {
     cursor: ew-resize;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   .top-right-toggles {
     position: fixed;
-    top: 14px;
-    right: 14px;
+    top: calc(12px + env(safe-area-inset-top));
+    right: calc(12px + env(safe-area-inset-right));
     z-index: 30;
     display: flex;
     gap: 6px;
@@ -299,6 +374,7 @@
     border: 1px solid var(--panel-border);
     background: var(--panel);
     backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     cursor: pointer;
     font-size: 11px;
     font-weight: 600;
@@ -310,9 +386,9 @@
 
   .drawer {
     position: fixed;
-    top: 52px;
-    right: 14px;
-    bottom: 14px;
+    top: calc(50px + env(safe-area-inset-top));
+    right: calc(12px + env(safe-area-inset-right));
+    bottom: calc(12px + env(safe-area-inset-bottom));
     width: 288px;
     z-index: 25;
     display: flex;
@@ -321,6 +397,7 @@
     background: var(--panel);
     border: 1px solid var(--panel-border);
     backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
     overflow: hidden;
   }
 
@@ -330,6 +407,12 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+  }
+
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .brand {
@@ -363,25 +446,42 @@
     color: var(--text);
   }
 
+  .close-sheet-btn {
+    display: none;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 5px;
+    border: 1px solid var(--panel-border);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--muted);
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+  }
+
   .drawer-scroll {
     flex: 1;
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
   }
 
   .notice-pill {
     position: fixed;
-    bottom: 16px;
-    left: 16px;
+    bottom: calc(14px + env(safe-area-inset-bottom));
+    left: calc(14px + env(safe-area-inset-left));
+    right: auto;
     z-index: 30;
     display: flex;
     align-items: center;
     gap: 10px;
-    max-width: 420px;
+    max-width: min(420px, calc(100vw - 28px));
     padding: 8px 12px;
     border-radius: 8px;
     background: var(--panel);
     border: 1px solid var(--panel-border);
     backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     font-size: 12px;
   }
 
@@ -405,5 +505,50 @@
     color: #ff8066;
     font-family: var(--mono);
     z-index: 50;
+  }
+
+  @media (max-width: 767px) {
+    .top-right-toggles {
+      top: calc(10px + env(safe-area-inset-top));
+      right: calc(10px + env(safe-area-inset-right));
+      gap: 4px;
+    }
+
+    .pill-btn {
+      padding: 6px 9px;
+    }
+
+    .pill-btn.active {
+      border-color: rgba(242, 92, 59, 0.55);
+    }
+
+    .hide-sm {
+      display: none;
+    }
+
+    .drawer {
+      top: auto;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      width: 100%;
+      max-height: 62dvh;
+      border-radius: 14px 14px 0 0;
+      border-left: none;
+      border-right: none;
+      border-bottom: none;
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+
+    .close-sheet-btn {
+      display: grid;
+      place-items: center;
+    }
+
+    .notice-pill {
+      left: calc(10px + env(safe-area-inset-left));
+      right: calc(10px + env(safe-area-inset-right));
+      max-width: none;
+    }
   }
 </style>

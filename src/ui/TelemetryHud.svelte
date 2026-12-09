@@ -94,8 +94,8 @@
 <style>
   .hud {
     position: fixed;
-    top: 14px;
-    left: 14px;
+    top: calc(12px + env(safe-area-inset-top));
+    left: calc(12px + env(safe-area-inset-left));
     z-index: 20;
     width: 228px;
     padding: 11px 12px;
@@ -103,6 +103,7 @@
     background: var(--panel);
     border: 1px solid var(--panel-border);
     backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     font-family: var(--mono);
     user-select: none;
     pointer-events: auto;
@@ -225,5 +226,54 @@
     font-size: 10px;
     color: var(--muted);
     opacity: 0.85;
+  }
+
+  @media (max-width: 767px) {
+    .hud {
+      top: calc(10px + env(safe-area-inset-top));
+      left: calc(10px + env(safe-area-inset-left));
+      width: 162px;
+      padding: 7px 9px;
+      border-radius: 8px;
+    }
+
+    .row.top {
+      gap: 5px;
+      margin-bottom: 5px;
+    }
+
+    .val {
+      font-size: 15px;
+    }
+
+    .unit {
+      font-size: 9px;
+    }
+
+    .ratio-pill {
+      font-size: 10px;
+      padding: 1px 4px;
+    }
+
+    .frame-badge {
+      width: 18px;
+      height: 18px;
+      font-size: 10px;
+    }
+
+    .spark-wrap,
+    .stages,
+    .canvas-res {
+      display: none;
+    }
+
+    .grid {
+      gap: 3px 6px;
+      padding-top: 5px;
+    }
+
+    .cell {
+      font-size: 10px;
+    }
   }
 </style>

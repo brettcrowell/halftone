@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { CameraFacing } from '../capture/WebcamSource';
   import { ColorMode, type EncoderConfig } from '../codec/types';
   import type { ClipStatus, SourceMode } from '../pipeline/HalftonePipeline';
   import {
@@ -12,15 +13,19 @@
 
   interface Props {
     sourceMode: SourceMode;
+    cameraFacing: CameraFacing;
+    gridLongEdge: number;
     paused: boolean;
     targetFps: number;
     encoderConfig: EncoderConfig;
     renderConfig: RenderConfig;
     clipStatus: ClipStatus;
     onSourceMode: (mode: SourceMode) => void;
+    onFlipCamera: () => void;
     onTogglePause: () => void;
     onForceKeyframe: () => void;
     onTargetFps: (fps: number) => void;
+    onGridLongEdge: (longEdge: number) => void;
     onUpdateEncoder: (partial: Partial<EncoderConfig>) => void;
     onUpdateRender: (partial: Partial<RenderConfig>) => void;
     onToggleRecord: () => void;
@@ -31,15 +36,19 @@
 
   let {
     sourceMode,
+    cameraFacing,
+    gridLongEdge,
     paused,
     targetFps,
     encoderConfig,
     renderConfig,
     clipStatus,
     onSourceMode,
+    onFlipCamera,
     onTogglePause,
     onForceKeyframe,
     onTargetFps,
+    onGridLongEdge,
     onUpdateEncoder,
     onUpdateRender,
     onToggleRecord,
@@ -48,15 +57,7 @@
     onExportSvg,
   }: Props = $props();
 
-  const RES_PRESETS: Array<{ label: string; cols: number; rows: number }> = [
-    { label: '160×90', cols: 160, rows: 90 },
-    { label: '240×135', cols: 240, rows: 135 },
-    { label: '320×180', cols: 320, rows: 180 },
-    { label: '480×270', cols: 480, rows: 270 },
-    { label: '640×360', cols: 640, rows: 360 },
-    { label: '960×540', cols: 960, rows: 540 },
-    { label: '1280×720', cols: 1280, rows: 720 },
-  ];
+  const GRID_PRESETS = [160, 240, 320, 480, 640, 960, 1280];
 
   const MASK_OPTIONS: HalftoneMaskType[] = [
     HalftoneMaskType.Euclidean,
@@ -68,11 +69,6 @@
   ];
 
   let fileInput: HTMLInputElement | undefined = $state();
-
-  function setGridCols(cols: number): void {
-    const rows = Math.max(16, Math.round((cols * 9) / 16));
-    onUpdateEncoder({ cols, rows });
-  }
 
   function handleFileChange(e: Event): void {
     const input = e.currentTarget as HTMLInputElement;
@@ -109,6 +105,14 @@
         Replay
       </button>
     </div>
+
+    {#if sourceMode === 'webcam'}
+      <div class="actions">
+        <button onclick={onFlipCamera} title="Switch between front and rear cameras">
+          Camera: {cameraFacing === 'user' ? 'Front' : 'Rear'} (Flip)
+        </button>
+      </div>
+    {/if}
 
     <div class="actions">
       <button onclick={onTogglePause}>{paused ? 'Resume' : 'Pause'}</button>
@@ -158,12 +162,13 @@
         <span class="mono">{encoderConfig.cols}×{encoderConfig.rows}</span>
       </div>
       <div class="presets">
-        {#each RES_PRESETS as p}
+        {#each GRID_PRESETS as longEdge}
           <button
-            class:active={encoderConfig.cols === p.cols}
-            onclick={() => onUpdateEncoder({ cols: p.cols, rows: p.rows })}
+            class:active={gridLongEdge === longEdge}
+            onclick={() => onGridLongEdge(longEdge)}
+            title={`Set long-edge grid density to ${longEdge} cells (matches source aspect ratio)`}
           >
-            {p.label}
+            {longEdge}
           </button>
         {/each}
       </div>
@@ -172,8 +177,8 @@
         min="80"
         max="1280"
         step="16"
-        value={encoderConfig.cols}
-        oninput={(e) => setGridCols(Number(e.currentTarget.value))}
+        value={gridLongEdge}
+        oninput={(e) => onGridLongEdge(Number(e.currentTarget.value))}
       />
     </div>
 
@@ -555,7 +560,7 @@
   }
 
   .presets button {
-    padding: 3px 6px;
+    padding: 3px 7px;
     border: 1px solid var(--panel-border);
     background: rgba(255, 255, 255, 0.04);
     border-radius: 5px;
