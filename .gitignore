@@ -1,12 +1,13 @@
-bower_components/
 node_modules/
+dist/
 temp/
 tmp/
 logs/
 log/
 results/
 .idea/
-dist/
+.DS_Store
+skills/
 
 *.seed
 *.log
