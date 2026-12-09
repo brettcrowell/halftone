@@ -93,7 +93,8 @@ function computePackedFboSize(
  * Unified WebGL2 engine handling:
  * 1. Pass 1 (Capture): GPU mipmapped area-averaged downsampling into a packed RGBA8
  *    FBO (4x smaller in Mono, 2.67x smaller in YCbCr 4:2:0 with GPU chroma averaging)
- *    + double-buffered PIXEL_PACK_BUFFER (PBO) + fenceSync non-blocking readback.
+ *    + double-buffered PIXEL_PACK_BUFFER (PBO) + fenceSync non-blocking readback
+ *    (with automatic sync fallback for mobile drivers that throttle fence resolution).
  * 2. Pass 2 (Render): Single-draw-call fullscreen halftone screening at maximum native
  *    display resolution (viewport × devicePixelRatio), with precomputed shader trig/gamma
  *    and zero-cost idle-frame skip when nothing changed.
@@ -116,10 +117,12 @@ export class WebGLHalftoneEngine {
   private readonly texCr: WebGLTexture;
   private readonly texDiff: WebGLTexture;
 
-  // Double-buffered async PBO readback ring (FIFO of size 2)
+  // Double-buffered async PBO readback ring (FIFO of size 2) + mobile stall safety net
   private readonly pboSlots: [PboSlot, PboSlot];
   private pboHead = 0;
   private pboCount = 0;
+  private pboStallTicks = 0;
+  private forceSyncReadback = false;
 
   // Cached uniform locations
   private readonly uSample: {
@@ -287,6 +290,7 @@ export class WebGLHalftoneEngine {
     }
     this.pboHead = 0;
     this.pboCount = 0;
+    this.pboStallTicks = 0;
   }
 
   /** Force the next renderDecoded() call to redraw even if totalChangedCells === 0. */
@@ -439,7 +443,7 @@ export class WebGLHalftoneEngine {
    * Non-blocking WebGL2 PBO double-buffered capture:
    * - Harvests the previously queued PBO slot if its GPU fence has signaled (0ms stall).
    * - Submits the current video frame into the next PBO slot via async DMA `readPixels(..., 0)`.
-   * Returns `null` on the very first priming frame (or if both PBOs are still in flight).
+   * - Automatically falls back to synchronous packed readPixels if a mobile driver stalls fences.
    */
   sampleSourceAsync(
     source: HTMLVideoElement | HTMLCanvasElement,
@@ -450,6 +454,11 @@ export class WebGLHalftoneEngine {
     timestampMs: number,
     targetPlanes?: RawPlanes,
   ): SampledCapture | null {
+    if (this.forceSyncReadback) {
+      const res = this.sampleSource(source, cols, rows, colorMode, mirror, targetPlanes);
+      return { planes: res.planes, timestampMs, captureMs: res.captureMs };
+    }
+
     const t0 = performance.now();
     const gl = this.gl;
     const packMode = this.ensureSampleFbo(cols, rows, colorMode);
@@ -461,6 +470,7 @@ export class WebGLHalftoneEngine {
       if (oldest.fence) {
         const status = gl.clientWaitSync(oldest.fence, 0, 0);
         if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) {
+          this.pboStallTicks = 0;
           gl.deleteSync(oldest.fence);
           oldest.fence = null;
           gl.bindBuffer(gl.PIXEL_PACK_BUFFER, oldest.pbo);
@@ -483,6 +493,12 @@ export class WebGLHalftoneEngine {
             timestampMs: oldest.timestampMs,
             captureMs: 0, // populated after submit
           };
+        } else if (status === gl.WAIT_FAILED) {
+          // Driver cannot resolve sync objects; switch cleanly to packed sync readback
+          this.invalidatePbo();
+          this.forceSyncReadback = true;
+          const res = this.sampleSource(source, cols, rows, colorMode, mirror, targetPlanes);
+          return { planes: res.planes, timestampMs, captureMs: res.captureMs };
         }
       }
     }
@@ -499,6 +515,12 @@ export class WebGLHalftoneEngine {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
       slot.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!slot.fence) {
+        this.invalidatePbo();
+        this.forceSyncReadback = true;
+        const res = this.sampleSource(source, cols, rows, colorMode, mirror, targetPlanes);
+        return { planes: res.planes, timestampMs, captureMs: res.captureMs };
+      }
       slot.cols = cols;
       slot.rows = rows;
       slot.colorMode = colorMode;
@@ -507,6 +529,16 @@ export class WebGLHalftoneEngine {
       slot.timestampMs = timestampMs;
       this.pboCount++;
       gl.flush();
+    } else if (!harvested) {
+      // Both PBO slots stayed pending across consecutive ticks (mobile WebKit fence throttle guard)
+      this.pboStallTicks++;
+      gl.flush();
+      if (this.pboStallTicks >= 4) {
+        this.invalidatePbo();
+        this.forceSyncReadback = true;
+        const res = this.sampleSource(source, cols, rows, colorMode, mirror, targetPlanes);
+        return { planes: res.planes, timestampMs, captureMs: res.captureMs };
+      }
     }
 
     if (harvested) {
@@ -516,7 +548,7 @@ export class WebGLHalftoneEngine {
   }
 
   /**
-   * Synchronous fallback capture (useful for single-shot tests or environments without fences).
+   * Synchronous packed FBO capture (used as automatic mobile fallback or in tests).
    */
   sampleSource(
     source: HTMLVideoElement | HTMLCanvasElement,
