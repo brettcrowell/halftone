@@ -1,5 +1,5 @@
 import { TestPatternSource } from '../capture/TestPatternSource';
-import { WebcamSource } from '../capture/WebcamSource';
+import { WebcamSource, type CameraFacing } from '../capture/WebcamSource';
 import { packHtvClip, unpackHtvClip } from '../codec/container';
 import { parseFrameHeader } from '../codec/decoder';
 import {
@@ -39,7 +39,12 @@ export interface PipelineCallbacks {
   onTelemetry: (telemetry: PipelineTelemetry) => void;
   onClipStatus: (clip: ClipStatus) => void;
   onSourceNotice: (notice: string | null) => void;
+  onGridDimensionsChange?: (cols: number, rows: number) => void;
+  onRenderConfigSync?: (partial: Partial<RenderConfig>) => void;
+  onCameraFacingChange?: (facing: CameraFacing) => void;
 }
+
+export const DEFAULT_GRID_LONG_EDGE = 240;
 
 export const DEFAULT_ENCODER_CONFIG: EncoderConfig = {
   cols: 240,
@@ -65,6 +70,32 @@ export const DEFAULT_RENDER_CONFIG: RenderConfig = {
   mirror: true,
 };
 
+/**
+ * Compute halftone grid dimensions matching the source's true aspect ratio
+ * for a given long-edge density, keeping `cols` aligned to a multiple of 4
+ * so packed GPU FBO readback stays on its zero-copy fast path.
+ */
+export function computeGridForAspect(
+  longEdge: number,
+  srcW: number,
+  srcH: number,
+): { cols: number; rows: number } {
+  const clampedLong = Math.max(64, Math.min(1280, Math.round(longEdge / 4) * 4));
+  const safeW = Math.max(1, srcW);
+  const safeH = Math.max(1, srcH);
+  const aspect = safeW / safeH;
+
+  if (aspect >= 1) {
+    const cols = clampedLong;
+    const rows = Math.max(16, Math.round(cols / aspect));
+    return { cols, rows };
+  }
+
+  const rows = clampedLong;
+  const cols = Math.max(16, Math.round((rows * aspect) / 4) * 4);
+  return { cols, rows };
+}
+
 export class HalftonePipeline {
   private readonly engine: WebGLHalftoneEngine;
   private readonly webcam = new WebcamSource();
@@ -75,6 +106,10 @@ export class HalftonePipeline {
 
   private encoderConfig: Required<EncoderConfig>;
   private renderConfig: RenderConfig;
+  private gridLongEdge: number;
+  private lastSourceW = 1280;
+  private lastSourceH = 720;
+  private cameraFacing: CameraFacing = 'user';
   private sourceMode: SourceMode = 'webcam';
   private targetFps = 30;
   private paused = false;
@@ -116,6 +151,7 @@ export class HalftonePipeline {
   ) {
     this.engine = new WebGLHalftoneEngine(canvas);
     this.encoderConfig = this.normalizeEncoderConfig(encoderConfig);
+    this.gridLongEdge = Math.max(this.encoderConfig.cols, this.encoderConfig.rows);
     this.renderConfig = { ...renderConfig };
     this.callbacks = callbacks;
 
@@ -132,9 +168,31 @@ export class HalftonePipeline {
     this.postWorker({ type: 'init', config: this.encoderConfig });
 
     this.resizeObserver = new ResizeObserver(() => {
+      this.syncPatternOrientation();
       this.rerenderLastFrame(true);
     });
     this.resizeObserver.observe(canvas);
+  }
+
+  private syncPatternOrientation(): void {
+    if (this.sourceMode !== 'pattern') return;
+    const isPortrait = this.engine.canvas.clientHeight > this.engine.canvas.clientWidth;
+    if (isPortrait) {
+      this.pattern.resize(720, 1280);
+    } else {
+      this.pattern.resize(1280, 720);
+    }
+  }
+
+  private syncGridToSourceAspect(srcW: number, srcH: number): void {
+    if (srcW <= 0 || srcH <= 0) return;
+    this.lastSourceW = srcW;
+    this.lastSourceH = srcH;
+    const desired = computeGridForAspect(this.gridLongEdge, srcW, srcH);
+    if (desired.cols !== this.encoderConfig.cols || desired.rows !== this.encoderConfig.rows) {
+      this.updateEncoderConfig(desired);
+      this.callbacks.onGridDimensionsChange?.(desired.cols, desired.rows);
+    }
   }
 
   private normalizeEncoderConfig(cfg: EncoderConfig): Required<EncoderConfig> {
@@ -391,7 +449,7 @@ export class HalftonePipeline {
   async start(initialSource: SourceMode = 'webcam'): Promise<SourceMode> {
     this.streamStartMs = performance.now();
     if (initialSource === 'webcam') {
-      const ok = await this.enableWebcam();
+      const ok = await this.enableWebcam(this.cameraFacing);
       if (ok) return 'webcam';
       await this.setSourceMode('pattern');
       return 'pattern';
@@ -400,9 +458,9 @@ export class HalftonePipeline {
     return initialSource;
   }
 
-  private async enableWebcam(): Promise<boolean> {
+  private async enableWebcam(facing: CameraFacing = this.cameraFacing): Promise<boolean> {
     this.callbacks.onSourceNotice('Requesting webcam access…');
-    const status = await this.webcam.start(1280, 720);
+    const status = await this.webcam.start(facing);
     if (!status.active) {
       this.callbacks.onSourceNotice(
         `Webcam unavailable (${status.error ?? 'permission denied'}). Running animated test pattern.`,
@@ -410,20 +468,41 @@ export class HalftonePipeline {
       return false;
     }
     this.callbacks.onSourceNotice(null);
+    this.cameraFacing = status.facingMode;
+    this.callbacks.onCameraFacingChange?.(this.cameraFacing);
+
+    // Mirror selfie ('user') camera naturally; un-mirror rear ('environment') camera
+    const autoMirror = this.cameraFacing === 'user';
+    if (this.renderConfig.mirror !== autoMirror) {
+      this.renderConfig = { ...this.renderConfig, mirror: autoMirror };
+      this.callbacks.onRenderConfigSync?.({ mirror: autoMirror });
+    }
+
     this.sourceMode = 'webcam';
     this.stopLoops();
     this.engine.invalidatePbo();
     this.engine.invalidateRenderCache();
     this.configGeneration++;
     this.metrics.reset();
+    this.syncGridToSourceAspect(status.width, status.height);
     this.postWorker({ type: 'forceKeyframe' });
     this.webcam.startLoop((nowMs) => this.processLiveFrame(nowMs, this.webcam.video));
     return true;
   }
 
+  async flipCamera(): Promise<CameraFacing> {
+    const next: CameraFacing = this.cameraFacing === 'user' ? 'environment' : 'user';
+    const ok = await this.enableWebcam(next);
+    if (!ok) {
+      // Revert if device only has one camera
+      await this.enableWebcam(this.cameraFacing);
+    }
+    return this.cameraFacing;
+  }
+
   async setSourceMode(mode: SourceMode): Promise<SourceMode> {
     if (mode === 'webcam') {
-      const ok = await this.enableWebcam();
+      const ok = await this.enableWebcam(this.cameraFacing);
       if (ok) return 'webcam';
       mode = 'pattern';
     }
@@ -442,6 +521,8 @@ export class HalftonePipeline {
       if (this.replayFrames.length === 0) {
         this.callbacks.onSourceNotice('No clip recorded or loaded yet.');
         this.sourceMode = 'pattern';
+        this.syncPatternOrientation();
+        this.syncGridToSourceAspect(this.pattern.canvas.width, this.pattern.canvas.height);
         this.postWorker({ type: 'forceKeyframe' });
         this.startPatternLoop();
         return 'pattern';
@@ -456,6 +537,8 @@ export class HalftonePipeline {
     }
 
     this.sourceMode = 'pattern';
+    this.syncPatternOrientation();
+    this.syncGridToSourceAspect(this.pattern.canvas.width, this.pattern.canvas.height);
     this.postWorker({ type: 'forceKeyframe' });
     this.startPatternLoop();
     return 'pattern';
@@ -475,6 +558,7 @@ export class HalftonePipeline {
       if (!this.paused) {
         const minInterval = 1000 / this.targetFps;
         if (nowMs - this.lastProcessedMs >= minInterval - 1.5) {
+          this.syncPatternOrientation();
           const canvas = this.pattern.renderFrame((nowMs - this.streamStartMs) * 0.001);
           this.processLiveFrame(nowMs, canvas);
         }
@@ -530,11 +614,18 @@ export class HalftonePipeline {
   private processLiveFrame(nowMs: number, source: HTMLVideoElement | HTMLCanvasElement): void {
     if (this.paused || this.workerBusy) return;
 
+    const srcW = source instanceof HTMLVideoElement ? source.videoWidth : source.width;
+    const srcH = source instanceof HTMLVideoElement ? source.videoHeight : source.height;
+    if (srcW <= 0 || srcH <= 0) return;
+
     const minInterval = 1000 / this.targetFps;
     if (this.sourceMode === 'webcam' && nowMs - this.lastProcessedMs < minInterval - 2) {
       return;
     }
     this.lastProcessedMs = nowMs;
+
+    // Dynamically follow source orientation / aspect ratio (portrait iPhone ↔ landscape rotation)
+    this.syncGridToSourceAspect(srcW, srcH);
 
     const cfg = this.encoderConfig;
     const mirror = this.sourceMode === 'webcam' && this.renderConfig.mirror;
@@ -609,6 +700,15 @@ export class HalftonePipeline {
     });
   }
 
+  /** Set desired long-edge halftone grid density; adapts cols×rows to live source orientation. */
+  setGridLongEdge(longEdge: number): { cols: number; rows: number } {
+    this.gridLongEdge = Math.max(64, Math.min(1280, Math.round(longEdge / 4) * 4));
+    const desired = computeGridForAspect(this.gridLongEdge, this.lastSourceW, this.lastSourceH);
+    this.updateEncoderConfig(desired);
+    this.callbacks.onGridDimensionsChange?.(desired.cols, desired.rows);
+    return desired;
+  }
+
   updateEncoderConfig(partial: Partial<EncoderConfig>): void {
     const prev = this.encoderConfig;
     const next = this.normalizeEncoderConfig({ ...prev, ...partial });
@@ -620,6 +720,9 @@ export class HalftonePipeline {
       next.chromaBitDepth !== prev.chromaBitDepth;
 
     this.encoderConfig = next;
+    if (partial.cols !== undefined || partial.rows !== undefined) {
+      this.gridLongEdge = Math.max(next.cols, next.rows);
+    }
     if (structural) {
       this.configGeneration++;
       this.capturePool = null;
