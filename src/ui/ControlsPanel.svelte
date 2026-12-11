@@ -166,7 +166,7 @@
           <button
             class:active={gridLongEdge === longEdge}
             onclick={() => onGridLongEdge(longEdge)}
-            title={`Set long-edge grid density to ${longEdge} cells (matches source aspect ratio)`}
+            title={`Set long-edge grid density to ${longEdge} cells (matches active framing)`}
           >
             {longEdge}
           </button>
@@ -434,6 +434,26 @@
       >
         Δ Heatmap
       </button>
+    </div>
+
+    <div class="field">
+      <span class="field-label">Framing</span>
+      <div class="seg">
+        <button
+          class:active={renderConfig.fillScreen}
+          onclick={() => onUpdateRender({ fillScreen: true })}
+          title="Fill entire screen edge-to-edge (center-cropped)"
+        >
+          Fill Screen
+        </button>
+        <button
+          class:active={!renderConfig.fillScreen}
+          onclick={() => onUpdateRender({ fillScreen: false })}
+          title="Fit full native camera sensor aspect ratio with zero crop"
+        >
+          Fit Native
+        </button>
+      </div>
     </div>
 
     {#if renderConfig.viewMode === ViewMode.SplitCompare}

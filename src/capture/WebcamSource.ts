@@ -11,8 +11,8 @@ export interface WebcamStatus {
 /**
  * Manages live webcam capture via getUserMedia and delivers frames synced to
  * native camera presentation via requestVideoFrameCallback (with rAF fallback).
- * Adapts ideal resolution constraints to portrait vs landscape viewports and
- * supports front ('user') / rear ('environment') camera switching on mobile.
+ * Requests native 3:4 portrait sensor resolution on vertical devices (widest FOV
+ * without iOS 9:16 pre-cropping) and supports front/rear camera flipping.
  */
 export class WebcamSource {
   readonly video: HTMLVideoElement;
@@ -48,9 +48,11 @@ export class WebcamSource {
       };
     }
 
+    // Request native 3:4 (960x1280) on portrait mobile so iOS delivers the full
+    // uncropped 4:3 sensor FOV instead of pre-cropping down to 9:16 video mode.
     const isPortrait =
       typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
-    const preferredWidth = isPortrait ? 720 : 1280;
+    const preferredWidth = isPortrait ? 960 : 1280;
     const preferredHeight = isPortrait ? 1280 : 720;
 
     try {

@@ -16,6 +16,8 @@
   import TelemetryHud from './TelemetryHud.svelte';
 
   const DEFAULT_TARGET_FPS = 30;
+  const isInitialPortrait =
+    typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
 
   let canvasEl: HTMLCanvasElement | undefined = $state();
   let pipeline: HalftonePipeline | null = null;
@@ -31,7 +33,10 @@
   let fatalError = $state<string | null>(null);
 
   let encoderConfig = $state<EncoderConfig>({ ...DEFAULT_ENCODER_CONFIG });
-  let renderConfig = $state<RenderConfig>({ ...DEFAULT_RENDER_CONFIG });
+  let renderConfig = $state<RenderConfig>({
+    ...DEFAULT_RENDER_CONFIG,
+    fillScreen: isInitialPortrait,
+  });
 
   let clipStatus = $state<ClipStatus>({
     recording: false,
@@ -150,6 +155,16 @@
   }
 
   function handleResetControls(): void {
+    const isPortraitNow =
+      typeof window !== 'undefined' && window.innerHeight > window.innerWidth;
+    const nextRen: RenderConfig = {
+      ...DEFAULT_RENDER_CONFIG,
+      fillScreen: isPortraitNow,
+      mirror: sourceMode === 'webcam' ? cameraFacing === 'user' : DEFAULT_RENDER_CONFIG.mirror,
+    };
+    renderConfig = nextRen;
+    pipeline?.updateRenderConfig(nextRen);
+
     gridLongEdge = DEFAULT_GRID_LONG_EDGE;
     const adapted = pipeline?.setGridLongEdge(DEFAULT_GRID_LONG_EDGE) ?? {
       cols: DEFAULT_ENCODER_CONFIG.cols,
@@ -160,15 +175,9 @@
       cols: adapted.cols,
       rows: adapted.rows,
     };
-    const nextRen: RenderConfig = {
-      ...DEFAULT_RENDER_CONFIG,
-      mirror: sourceMode === 'webcam' ? cameraFacing === 'user' : DEFAULT_RENDER_CONFIG.mirror,
-    };
     encoderConfig = nextEnc;
-    renderConfig = nextRen;
     targetFps = DEFAULT_TARGET_FPS;
     pipeline?.updateEncoderConfig(nextEnc);
-    pipeline?.updateRenderConfig(nextRen);
     pipeline?.setTargetFps(DEFAULT_TARGET_FPS);
   }
 
@@ -275,6 +284,16 @@
         Flip
       </button>
     {/if}
+    <button
+      class="pill-btn"
+      class:active={renderConfig.fillScreen}
+      onclick={() => handleUpdateRender({ fillScreen: !renderConfig.fillScreen })}
+      title={renderConfig.fillScreen
+        ? 'Fill mode (full screen) — tap for Fit (native uncropped camera FOV)'
+        : 'Fit mode (native uncropped camera FOV) — tap for Fill (full screen)'}
+    >
+      {renderConfig.fillScreen ? 'Fill' : 'Fit'}
+    </button>
     <button class="pill-btn" class:active={showHud} onclick={() => (showHud = !showHud)}>
       {#if showHud}<span class="hide-sm">Hide </span>HUD{:else}HUD{/if}
     </button>
@@ -515,7 +534,8 @@
     }
 
     .pill-btn {
-      padding: 6px 9px;
+      padding: 5px 7px;
+      font-size: 10.5px;
     }
 
     .pill-btn.active {

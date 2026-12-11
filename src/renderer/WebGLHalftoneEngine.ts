@@ -121,12 +121,12 @@ function computePackedFboSize(
 /**
  * Unified WebGL2 engine handling:
  * 1. Pass 1 (Capture): GPU mipmapped area-averaged downsampling (with center-crop
- *    UV mapping for edge-to-edge portrait capture) into a packed RGBA8 FBO
+ *    UV mapping when filling the viewport) into a packed RGBA8 FBO
  *    + double-buffered PIXEL_PACK_BUFFER (PBO) + fenceSync non-blocking readback
  *    (with automatic sync fallback for mobile drivers that throttle fence resolution).
  * 2. Pass 2 (Render): Single-draw-call fullscreen halftone screening at maximum native
- *    display resolution (viewport × devicePixelRatio), filling vertical viewports
- *    edge-to-edge without black bars and skipping static frames at zero GPU cost.
+ *    display resolution (viewport × devicePixelRatio), supporting Fill (edge-to-edge)
+ *    or Fit (native uncropped camera FOV) framing and zero-cost static-frame skip.
  */
 export class WebGLHalftoneEngine {
   readonly canvas: HTMLCanvasElement;
@@ -622,9 +622,8 @@ export class WebGLHalftoneEngine {
 
   /**
    * Upload decoded HTV2 planes and render the full-resolution halftone output
-   * in a single WebGL2 draw call. Uses edge-to-edge cover framing when the display
-   * is held in vertical orientation, and skips texture uploads & redraw completely
-   * when nothing changed (idle-frame zero-work path).
+   * in a single WebGL2 draw call. Uses cover (`fillScreen`) or contain framing,
+   * and skips texture uploads & redraw completely when nothing changed.
    */
   renderDecoded(
     frame: DecodedFrame,
@@ -637,8 +636,7 @@ export class WebGLHalftoneEngine {
     const { width: canvasW, height: canvasH, resized } = this.syncCanvasSize();
     const { cols, rows, colorMode } = frame.header;
     const hasSrc = allowLiveSourceSplit && this.hasSourceUploaded ? 1 : 0;
-    // In vertical orientation, fill the entire screen edge-to-edge (cover mode)
-    const fillMode = canvasH > canvasW ? 1 : 0;
+    const fillMode = config.fillScreen ? 1 : 0;
     const uvRect = this.lastSourceUvRect;
 
     const renderKey =

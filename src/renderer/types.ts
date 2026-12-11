@@ -36,6 +36,8 @@ export interface RenderConfig {
   splitPos: number;
   /** Horizontal webcam mirror. */
   mirror: boolean;
+  /** Cover full viewport edge-to-edge (true) vs fit native camera aspect uncropped (false). */
+  fillScreen: boolean;
 }
 
 /** Industry-standard CMYK screen angles in degrees [C, M, Y, K]. */
